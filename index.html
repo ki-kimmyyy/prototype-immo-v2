@@ -1030,6 +1030,16 @@
                             <div class="card-label">Moyenne pour <span id="ville-name">Nancy</span></div>
                         </div>
                         <div class="card">
+                            <h3>Prix au m2 (ventes réelles)</h3>
+                            <div class="card-value" id="prix-m2-dvf">N/C</div>
+                            <div class="card-label" id="dvf-label">Ventes notaires-DGFiP</div>
+                        </div>
+                        <div class="card">
+                            <h3>Évolution sur 1 an</h3>
+                            <div class="card-value" id="evolution-dvf">N/C</div>
+                            <div class="card-label">Selon le type de bien analysé</div>
+                        </div>
+                        <div class="card">
                             <h3>Tension locative</h3>
                             <div class="card-value" id="tension-locative">0/10</div>
                         </div>
@@ -1194,7 +1204,7 @@
                     <button class="btn" onclick="renderMarche()"><i class="fas fa-chart-column"></i> Analyser le marché</button>
                 </div>
                 <div class="multi-table-wrap"><table class="comp-table" id="marche-table"></table></div>
-                <p style="margin-top: 10px; color: var(--secondary); font-size: 0.8rem;">Estimations indicatives dérivées des moyennes de la ville (prix au m2 et loyer médian d'un T2). Non exhaustif : consultez les ventes réelles des sources ci-dessous pour affiner. Ce module est prêt à être branché sur des données de marché en temps réel (API DVF) dans une prochaine version.</p>
+                <p id="marche-note" style="margin-top: 10px; color: var(--secondary); font-size: 0.8rem;">Estimations indicatives dérivées des moyennes de la ville (prix au m2 et loyer médian d'un T2). Non exhaustif : consultez les ventes réelles des sources ci-dessous pour affiner. Ce module est prêt à être branché sur des données de marché en temps réel (API DVF) dans une prochaine version.</p>
             </div>
 
             <div class="form-section">
@@ -1665,6 +1675,34 @@
             }
         };
 
+        // ===== Données de marché réelles (ventes notaires-DGFiP via ParuVendu, juin 2026) =====
+        // Ces valeurs remplacent progressivement les moyennes estimées. Actualiser tous les 6 mois.
+        // Un fichier data/dvf.json peut compléter/remplacer ces valeurs sans toucher au reste du code.
+        var dvfData = {
+            _meta: {
+                source: "Prix de vente issus des bases notaires-DGFiP (consultation ParuVendu)",
+                periode: "juin 2026",
+                note: "Prix moyens par type de bien ; à actualiser tous les 6 mois."
+            },
+            nancy: { appartement: { prixM2: 2328, evolution1An: 1.6 }, maison: { prixM2: 2703, evolution1An: 1.0 } },
+            douai: { appartement: { prixM2: 1768, evolution1An: 1.9 }, maison: { prixM2: 1607, evolution1An: 3.8 } },
+            sceaux: { appartement: { prixM2: 6314, evolution1An: -2.3 }, maison: { prixM2: 7905, evolution1An: -4.3 } },
+            "le-conquet": { appartement: { prixM2: 2962, evolution1An: null }, maison: { prixM2: 3444, evolution1An: 1.2 } }
+        };
+
+        function chargerDonneesMarche() {
+            // Charge data/dvf.json si présent (hébergé à côté d'index.html) et fusionne dans dvfData.
+            // Sans backend : simple fichier statique. En cas d'absence ou d'erreur, les valeurs intégrées restent utilisées.
+            return fetch('./data/dvf.json')
+                .then(function(r) { if (!r.ok) throw new Error('absent'); return r.json(); })
+                .then(function(j) {
+                    if (j && j._meta) {
+                        Object.keys(j).forEach(function(k) { dvfData[k] = j[k]; });
+                    }
+                })
+                .catch(function() {});
+        }
+
         var dpeComments = {
             'A': "Un DPE A est excellent : faible impact sur la rentabilité et la vacance locative.",
             'B': "Un DPE B est très bon : peu d'impact sur la rentabilité.",
@@ -1858,6 +1896,21 @@
                 document.getElementById('fourchette-loyers').textContent = 'N/C';
                 document.getElementById('risque-vacance').textContent = 'N/C';
                 document.getElementById('ville-name').textContent = currentBien.ville || 'Ville inconnue';
+            }
+
+            // Données DVF réelles (ventes notaires-DGFiP) selon le type de bien
+            var dvfKey = normalizeVille(currentBien.ville);
+            var dvf = dvfKey ? dvfData[dvfKey] : null;
+            if (dvf) {
+                var dvfSel = (currentBien.categorie === 'maison') ? dvf.maison : dvf.appartement;
+                document.getElementById('prix-m2-dvf').textContent = fmt(dvfSel.prixM2) + ' / m2';
+                document.getElementById('prix-m2-dvf').className = 'card-value';
+                document.getElementById('evolution-dvf').textContent = dvfSel.evolution1An === null ? 'N/C' : (dvfSel.evolution1An > 0 ? '+' : '') + dvfSel.evolution1An.toFixed(1).replace('.', ',') + '%';
+                document.getElementById('evolution-dvf').className = 'card-value ' + (dvfSel.evolution1An !== null && dvfSel.evolution1An < 0 ? 'danger' : 'success');
+                document.getElementById('dvf-label').textContent = (dvfData._meta ? dvfData._meta.periode : '') + ' - notaires-DGFiP';
+            } else {
+                document.getElementById('prix-m2-dvf').textContent = 'N/C';
+                document.getElementById('evolution-dvf').textContent = 'N/C';
             }
 
             saveBien1();
@@ -2688,21 +2741,32 @@
                 return;
             }
             var lT2 = Math.round(vd.quartiers.reduce(function(s, q) { return s + q.loyerT2; }, 0) / vd.quartiers.length);
+            // Prix réels (ventes notaires-DGFiP) si disponibles, sinon moyennes estimées
+            var dvfKey = normalizeVille(document.getElementById('marche-ville').value);
+            var dvf = dvfKey ? dvfData[dvfKey] : null;
+            var pmApt = dvf ? dvf.appartement.prixM2 : vd.prixM2;
+            var pmMaison = dvf ? dvf.maison.prixM2 : Math.round(vd.prixM2 * 0.9);
             var types = [
-                { t: "Studio", surf: 25, pm2: 1.10, loyer: 0.75, note: "Rotation forte, tension élevée : idéal dynamique/cashflow, mais vacance plus fréquente." },
-                { t: "T2", surf: 45, pm2: 1.00, loyer: 1.00, note: "Le plus recherché à la location : le standard des investissements locatifs." },
-                { t: "T3", surf: 65, pm2: 0.95, loyer: 1.30, note: "Familles et colocations possibles : location plus longue, moins de rotation." },
-                { t: "Maison", surf: 100, pm2: 0.90, loyer: 1.70, note: "Prix au m2 plus doux en périphérie ; ticket d'entrée plus élevé, vacance faible." }
+                { t: "Studio", surf: 25, base: pmApt, fact: 1.10, loyer: 0.75, note: "Rotation forte, tension élevée : idéal dynamique/cashflow, mais vacance plus fréquente." },
+                { t: "T2", surf: 45, base: pmApt, fact: 1.00, loyer: 1.00, note: "Le plus recherché à la location : le standard des investissements locatifs." },
+                { t: "T3", surf: 65, base: pmApt, fact: 0.95, loyer: 1.30, note: "Familles et colocations possibles : location plus longue, moins de rotation." },
+                { t: "Maison", surf: 100, base: pmMaison, fact: 1.00, loyer: 1.70, note: "Prix au m2 plus doux en périphérie ; ticket d'entrée plus élevé, vacance faible." }
             ];
             var html = '<thead><tr><th>Type</th><th>Surface type</th><th>Prix estimé</th><th>Prix / m2</th><th>Loyer estimé</th><th>Avis d&rsquo;expert</th><th></th></tr></thead><tbody>';
             html += types.map(function(x) {
-                var pm = Math.round(vd.prixM2 * x.pm2);
+                var pm = Math.round(x.base * x.fact);
                 var loyer = Math.round(lT2 * x.loyer);
                 return '<tr><td>' + x.t + '</td><td>~' + x.surf + ' m2</td><td>' + fmt(pm * x.surf) + '</td><td>' + fmt(pm) + '</td><td>~' + fmt(loyer) + '/mois</td><td style="max-width: 260px; font-size: 0.85rem;">' + x.note + '</td>' +
                     '<td><button class="btn" style="padding: 8px 14px; font-size: 0.85rem;" onclick="preFillBien2(' + pm + ', ' + x.surf + ', ' + loyer + ')">Pré-remplir</button></td></tr>';
             }).join('');
             html += '</tbody>';
             table.innerHTML = html;
+            var note = document.getElementById('marche-note');
+            if (note) {
+                note.textContent = dvf
+                    ? "Prix issus des ventes réelles (notaires-DGFiP, " + (dvfData._meta ? dvfData._meta.periode : '') + ") ; loyers estimés à partir du loyer médian T2 du prototype. Estimations indicatives : affinez avec les sources de l'onglet Sources & Infos."
+                    : "Estimations indicatives dérivées des moyennes de la ville (pas encore de données DVF réelles pour cette ville) : loyers et prix à affiner via les sources de l'onglet Sources & Infos.";
+            }
         }
 
         function preFillBien2(prix, surface, loyer) {
@@ -2802,6 +2866,7 @@
             renderQuiz();
             renderBiblio();
             restaurerProfil();
+            chargerDonneesMarche();
             ['zone-ville', 'zone-cp'].forEach(function(id) {
                 var el = document.getElementById(id);
                 if (el) el.addEventListener('keydown', function(e) { if (e.key === 'Enter') { e.preventDefault(); renderZoneLinks(); } });
