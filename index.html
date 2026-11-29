@@ -1675,9 +1675,12 @@
             }
         };
 
-        // ===== Données de marché réelles (ventes notaires-DGFiP via ParuVendu, juin 2026) =====
-        // Ces valeurs remplacent progressivement les moyennes estimées. Actualiser tous les 6 mois.
-        // Un fichier data/dvf.json peut compléter/remplacer ces valeurs sans toucher au reste du code.
+        // ===== Données de marché (scénario A) =====
+        // Niveau 1 (toujours actif) : valeurs intégrées ci-dessous (ventes notaires-DGFiP via ParuVendu, juin 2026).
+        // Niveau 2 (optionnel, sans serveur) : fichiers statiques dans le dépôt GitHub :
+        //   - data/communes.json : index { "ville-normalisee": "dept" } pour toutes les communes de France
+        //   - data/deps/54.json, ... : { "ville-normalisee": { appartement: {prixM2, evolution1An, ventes}, maison: {...} } }
+        // Si les fichiers sont absents ou en erreur, le site continue avec les valeurs intégrées.
         var dvfData = {
             _meta: {
                 source: "Prix de vente issus des bases notaires-DGFiP (consultation ParuVendu)",
@@ -1690,17 +1693,59 @@
             "le-conquet": { appartement: { prixM2: 2962, evolution1An: null }, maison: { prixM2: 3444, evolution1An: 1.2 } }
         };
 
-        function chargerDonneesMarche() {
-            // Charge data/dvf.json si présent (hébergé à côté d'index.html) et fusionne dans dvfData.
-            // Sans backend : simple fichier statique. En cas d'absence ou d'erreur, les valeurs intégrées restent utilisées.
-            return fetch('./data/dvf.json')
+        // Clé de normalisation identique à celle du script Python (dvf_to_json.py) : minuscules, sans accents, séparateur "-"
+        function cleVille(v) {
+            return String(v || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+        }
+
+        var communesIndex = null;
+        var chargementVilles = {}; // évite les doubles chargements / marque les échecs ('ko')
+
+        function chargerCommunesIndex() {
+            if (communesIndex) return Promise.resolve(communesIndex);
+            return fetch('./data/communes.json')
                 .then(function(r) { if (!r.ok) throw new Error('absent'); return r.json(); })
-                .then(function(j) {
-                    if (j && j._meta) {
-                        Object.keys(j).forEach(function(k) { dvfData[k] = j[k]; });
-                    }
-                })
-                .catch(function() {});
+                .then(function(j) { communesIndex = j || {}; return communesIndex; })
+                .catch(function() { communesIndex = {}; return communesIndex; });
+        }
+
+        // Charge les données DVF d'une ville quelconque (toutes les communes de France si les fichiers existent)
+        function chargerVilleDVF(villeNom) {
+            var key = cleVille(villeNom);
+            if (!key) return Promise.resolve(null);
+            if (dvfData[key]) return Promise.resolve(dvfData[key]);
+            if (chargementVilles[key] === 'ko') return Promise.resolve(null);
+            return chargerCommunesIndex().then(function(idx) {
+                var dept = idx[key];
+                if (!dept) { chargementVilles[key] = 'ko'; return null; }
+                return fetch('./data/deps/' + dept + '.json')
+                    .then(function(r) { if (!r.ok) throw new Error('absent'); return r.json(); })
+                    .then(function(communes) {
+                        var d = communes ? communes[key] : null;
+                        if (d) { dvfData[key] = d; return d; }
+                        chargementVilles[key] = 'ko';
+                        return null;
+                    })
+                    .catch(function() { chargementVilles[key] = 'ko'; return null; });
+            });
+        }
+
+        // Remplit (ou re-remplit) les cartes DVF de l'onglet Analyser
+        function remplirCartesDvf(b) {
+            var dvfKey = normalizeVille(b.ville) || cleVille(b.ville);
+            var dvf = dvfKey ? dvfData[dvfKey] : null;
+            if (dvf) {
+                var dvfSel = (b.categorie === 'maison') ? dvf.maison : dvf.appartement;
+                document.getElementById('prix-m2-dvf').textContent = fmt(dvfSel.prixM2) + ' / m2';
+                document.getElementById('prix-m2-dvf').className = 'card-value';
+                document.getElementById('evolution-dvf').textContent = dvfSel.evolution1An === null || dvfSel.evolution1An === undefined ? 'N/C' : (dvfSel.evolution1An > 0 ? '+' : '') + dvfSel.evolution1An.toFixed(1).replace('.', ',') + '%';
+                document.getElementById('evolution-dvf').className = 'card-value ' + (dvfSel.evolution1An !== null && dvfSel.evolution1An !== undefined && dvfSel.evolution1An < 0 ? 'danger' : 'success');
+                document.getElementById('dvf-label').textContent = (dvfData._meta ? dvfData._meta.periode : '') + ' - ventes réelles notaires-DGFiP';
+            } else {
+                document.getElementById('prix-m2-dvf').textContent = 'N/C';
+                document.getElementById('evolution-dvf').textContent = 'N/C';
+            }
+            return dvf || null;
         }
 
         var dpeComments = {
@@ -1898,19 +1943,16 @@
                 document.getElementById('ville-name').textContent = currentBien.ville || 'Ville inconnue';
             }
 
-            // Données DVF réelles (ventes notaires-DGFiP) selon le type de bien
-            var dvfKey = normalizeVille(currentBien.ville);
-            var dvf = dvfKey ? dvfData[dvfKey] : null;
-            if (dvf) {
-                var dvfSel = (currentBien.categorie === 'maison') ? dvf.maison : dvf.appartement;
-                document.getElementById('prix-m2-dvf').textContent = fmt(dvfSel.prixM2) + ' / m2';
-                document.getElementById('prix-m2-dvf').className = 'card-value';
-                document.getElementById('evolution-dvf').textContent = dvfSel.evolution1An === null ? 'N/C' : (dvfSel.evolution1An > 0 ? '+' : '') + dvfSel.evolution1An.toFixed(1).replace('.', ',') + '%';
-                document.getElementById('evolution-dvf').className = 'card-value ' + (dvfSel.evolution1An !== null && dvfSel.evolution1An < 0 ? 'danger' : 'success');
-                document.getElementById('dvf-label').textContent = (dvfData._meta ? dvfData._meta.periode : '') + ' - notaires-DGFiP';
-            } else {
-                document.getElementById('prix-m2-dvf').textContent = 'N/C';
-                document.getElementById('evolution-dvf').textContent = 'N/C';
+            // Données DVF réelles (ventes notaires-DGFiP) selon le type de bien ;
+            // si la ville n'est pas encore connue, tentative de chargement à la demande (scénario A)
+            var dvfTrouve = remplirCartesDvf(currentBien);
+            if (!dvfTrouve) {
+                var nomVilleBien = currentBien.ville;
+                chargerVilleDVF(nomVilleBien).then(function(d) {
+                    if (d && normalizeVille(nomVilleBien || '') === normalizeVille((document.getElementById('ville') ? document.getElementById('ville').value : '') || '')) {
+                        remplirCartesDvf(currentBien);
+                    }
+                });
             }
 
             saveBien1();
@@ -2741,9 +2783,14 @@
                 return;
             }
             var lT2 = Math.round(vd.quartiers.reduce(function(s, q) { return s + q.loyerT2; }, 0) / vd.quartiers.length);
-            // Prix réels (ventes notaires-DGFiP) si disponibles, sinon moyennes estimées
-            var dvfKey = normalizeVille(document.getElementById('marche-ville').value);
+            // Prix réels (ventes notaires-DGFiP) si disponibles, sinon moyennes estimées ;
+            // tentative de chargement à la demande si la ville n'est pas connue (scénario A)
+            var dvfKey = normalizeVille(document.getElementById('marche-ville').value) || cleVille(document.getElementById('marche-ville').value);
             var dvf = dvfKey ? dvfData[dvfKey] : null;
+            if (!dvf) {
+                var nomVilleMarche = document.getElementById('marche-ville').value;
+                chargerVilleDVF(nomVilleMarche).then(function(d) { if (d) renderMarche(); });
+            }
             var pmApt = dvf ? dvf.appartement.prixM2 : vd.prixM2;
             var pmMaison = dvf ? dvf.maison.prixM2 : Math.round(vd.prixM2 * 0.9);
             var types = [
@@ -2866,7 +2913,7 @@
             renderQuiz();
             renderBiblio();
             restaurerProfil();
-            chargerDonneesMarche();
+            chargerCommunesIndex(); // pré-charge l'index des communes si le fichier data/communes.json existe
             ['zone-ville', 'zone-cp'].forEach(function(id) {
                 var el = document.getElementById(id);
                 if (el) el.addEventListener('keydown', function(e) { if (e.key === 'Enter') { e.preventDefault(); renderZoneLinks(); } });
